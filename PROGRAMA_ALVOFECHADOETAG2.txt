@@ -1,0 +1,171 @@
+#include <Wire.h>
+#include "Adafruit_TCS34725.h"
+
+// --- Definições de Pinos ---
+#define LED_R11_PIN 2
+#define LED_G_PIN   4
+#define LED_R_PIN   3
+#define FIMDECURSO_PIN 1
+
+// --- Sensor de cor ---
+Adafruit_TCS34725 tcs = Adafruit_TCS34725(TCS34725_INTEGRATIONTIME_24MS, TCS34725_GAIN_16X);
+
+// --- Parâmetros da Média Móvel ---
+#define N 50
+int bufferR[N];
+int originalR = 0, mediaR = 0;
+int limiar = 0;
+
+// --- Estados do Sistema ---
+bool ledR11 = false, ledG = false, ledR = false;
+bool fimdecurso = false;
+bool cicloPausado = false;
+bool laserAnterior = false;
+
+unsigned long tempoLed = 0;
+unsigned long tempoEspera = 0;
+unsigned long tempoLedR = 0;
+unsigned long tempoPisca = 0;
+unsigned long tempoAguardar = 0;
+
+bool piscando = false, aguardando = false;
+int estadoPisca = 0;
+
+const unsigned long TEMPO_ATIVACAO_MS = 200;
+const unsigned long TEMPO_PISCA_MS = 100;
+const unsigned long TEMPO_LED_R_MS = 2000;
+const unsigned long TEMPO_AGUARDO_MIN = 500;
+const unsigned long TEMPO_AGUARDO_MAX = 4500;
+const unsigned long TEMPO_LED_DESLIGA = 500;
+
+// --- Função de Média Móvel com Filtro ---
+int media_movel_filtrada(int novoValor) {
+  // Shift buffer
+  for (int i = N - 1; i > 0; i--) {
+    bufferR[i] = bufferR[i - 1];
+  }
+  bufferR[0] = novoValor;
+
+  long soma = 0;
+  for (int i = 0; i < N; i++) {
+    soma += bufferR[i];
+  }
+  return soma / N;
+}
+
+void setup() {
+  pinMode(LED_R11_PIN, OUTPUT);
+  pinMode(LED_G_PIN, OUTPUT);
+  pinMode(LED_R_PIN, OUTPUT);
+  pinMode(FIMDECURSO_PIN, INPUT_PULLUP);
+
+  // Inicializa I2C e sensor
+  Wire.begin();
+
+  if (!tcs.begin()) {
+    // Se falhar, fica preso aqui (pode adaptar)
+    while (1);
+  }
+
+  
+  uint16_t r, g, b, c;
+  for (int i = 0; i < N; i++) {
+    tcs.getRawData(&r, &g, &b, &c);
+    bufferR[i] = r;
+    delay(5); // Pequeno atraso para estabilidade
+  }
+}
+
+void loop() {
+  uint16_t r, g, b, c;
+  tcs.getRawData(&r, &g, &b, &c);
+  originalR = r;
+
+  fimdecurso = digitalRead(FIMDECURSO_PIN) == LOW;
+  mediaR = media_movel_filtrada(originalR);
+
+  limiar = mediaR + 5; 
+
+  bool laserDetectado = (originalR > limiar);
+
+  if (!fimdecurso) {
+    modo_normal(laserDetectado);
+  } else {
+    modo_fimdecurso(laserDetectado);
+  }
+
+  digitalWrite(LED_R11_PIN, ledR11);
+  digitalWrite(LED_G_PIN, ledG);
+  digitalWrite(LED_R_PIN, ledR);
+
+  laserAnterior = laserDetectado;
+
+}
+
+void modo_normal(bool detectado) {
+  ledR = false;
+  if (detectado && !laserAnterior) {
+    ledG = true;
+    ledR11 = true;
+    tempoLed = millis();
+  }
+  if (ledG && millis() - tempoLed >= TEMPO_ATIVACAO_MS) {
+    ledG = false;
+    ledR11 = false;
+  }
+}
+
+void modo_fimdecurso(bool detectado) {
+  if (!cicloPausado && !ledG && !ledR && !ledR11 && !aguardando) {
+    ledR = true;
+    tempoLedR = millis();
+    piscando = true;
+    estadoPisca = 0;
+    tempoPisca = millis();
+  }
+
+  piscar_ledR11();
+
+  if (ledR && millis() - tempoLedR >= TEMPO_LED_R_MS) {
+    ledR = false;
+    aguardando = true;
+    tempoAguardar = millis() + random(TEMPO_AGUARDO_MIN, TEMPO_AGUARDO_MAX);
+  }
+
+  if (aguardando && millis() >= tempoAguardar) {
+    aguardando = false;
+  }
+
+  if (detectado && !cicloPausado && !ledG && ledR && !ledR11 && !aguardando && !piscando) {
+    ledR = false;
+    ledG = true;
+    ledR11 = true;
+    tempoLed = millis();
+    tempoEspera = millis() + random(TEMPO_AGUARDO_MIN, TEMPO_AGUARDO_MAX);
+    cicloPausado = true;
+  }
+
+  if (ledG && millis() - tempoLed >= TEMPO_LED_DESLIGA) {
+    ledG = false;
+    ledR11 = false;
+  }
+
+  if (cicloPausado && millis() >= tempoEspera && !ledG && !ledR && !ledR11) {
+    cicloPausado = false;
+  }
+}
+
+void piscar_ledR11() {
+  if (piscando) {
+    if (estadoPisca < 4) {
+      if (millis() - tempoPisca >= TEMPO_PISCA_MS) {
+        ledR11 = !ledR11;
+        tempoPisca = millis();
+        estadoPisca++;
+      }
+    } else {
+      piscando = false;
+      ledR11 = false;
+    }
+  }
+}
